@@ -5,6 +5,7 @@ use std::fs::remove_dir_all;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::exit;
+use std::time::SystemTime;
 use std::{fs, result};
 
 mod docs;
@@ -91,6 +92,7 @@ fn run() -> Result<()> {
 
         copy_recursive(&src_dir, build_dir.as_ref(), &[".git".as_ref()])?;
         patch_mupdf_sources(build_dir.as_ref())?;
+        keep_pregenerated_templates(build_dir.as_ref())?;
 
         Build::new(&target).run(&target, build_dir)?;
         build_wrapper().map_err(|e| format!("Unable to compile mupdf wrapper:\n  {e}"))?;
@@ -147,6 +149,27 @@ fn copy_recursive(src: &Path, dst: &Path, ignore: &[&OsStr]) -> Result<()> {
                 .map_err(|e| format!("Couldn't copy {src_path:?} to {dst_path:?}: {e}"))?;
         } else {
             copy_recursive(&src_path, &dst_path, ignore)?;
+        }
+    }
+    Ok(())
+}
+
+/// Stop make from regenerating the templates shipped with `thirdparty/extract`.
+///
+/// Makethird rebuilds `{docx,odt}_template.c` when the template archive or the
+/// generator script is newer. After a git checkout those timestamps differ only
+/// by chance (and `fs::copy` preserves them on Windows), so the regeneration,
+/// which needs `unzip`, ran on some builds and failed there.
+fn keep_pregenerated_templates(build_dir: &Path) -> Result<()> {
+    let now = SystemTime::now();
+    for name in ["docx_template.c", "odt_template.c"] {
+        let path = build_dir.join("thirdparty/extract/src").join(name);
+        match fs::File::options().write(true).open(&path) {
+            Ok(file) => file
+                .set_modified(now)
+                .map_err(|e| format!("Unable to touch {}: {e}", path.display()))?,
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("Unable to open {}: {e}", path.display()).into()),
         }
     }
     Ok(())
